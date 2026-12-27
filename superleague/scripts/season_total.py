@@ -3,7 +3,7 @@
 Regulation (Положение ЕЛНТ 2026):
 5.3   the season place is decided by the smallest sum of the places taken in
       the four tours;
-5.3.1-5.3.5 compare head-to-head games, sets and points, then best place,
+5.3.1-5.3.5 compare head-to-head match points, games, sets and points, then best place,
       season penalties and finally the recorded draw of lots;
 5.3.6 a team that missed at least one tour automatically takes the lowest
       possible place;
@@ -38,8 +38,10 @@ PLACE_COLUMN = len(COLUMNS)
 MISSED_MARK = "—"
 MANUAL = "Жребий"
 RATIOS = ["Встречи", "Партии", "Игровые очки"]
-CRITERIA = RATIOS + ["Лучшее место", "Штрафные очки"]
-COLUMNS += ["Св", "Сп", "Со", CRITERIA[3], "Карточки"]
+MATCH_POINTS = "Очки за матчи"
+HEAD_TO_HEAD = [MATCH_POINTS, *RATIOS]
+CRITERIA = HEAD_TO_HEAD + ["Лучшее место", "Штрафные очки"]
+COLUMNS += ["См", "Св", "Сп", "Со", CRITERIA[-2], "Карточки"]
 VISIBLE_COLUMNS = len(COLUMNS)
 COLUMNS += ["Решение", "Жёлтые", "Прочие красные"]
 RED_COLUMN = len(COLUMNS)
@@ -107,7 +109,7 @@ def load_stats(cur, year, tours):
         stats = export.stats_from_games(a, b, status, winner, games[mid])
         if max(stats[a][:2]) != export.WINS_TO_WIN:
             raise ValueError(f"Матч № {mid}: проверьте данные завершённого тура.")
-        results.append(stats)
+        results.append(with_match_points(stats, status))
 
     cur.execute("""
         SELECT p.team_id, count(*)
@@ -156,9 +158,14 @@ def tour_values(team, tours):
             for n in range(1, tour_settings.SEASON_TOURS + 1)]
 
 
+def with_match_points(stats, status):
+    loss = export.WALKOVER_LOSS_POINTS if status == "wo" else 1
+    return {tid: (*row, 2 if row[0] > row[1] else loss) for tid, row in stats.items()}
+
+
 def totals(block, results):
     """Sum the head-to-head results within the remaining tied group."""
-    values = {team: [0] * 6 for team in block}
+    values = {team: [0] * 7 for team in block}
     for match in results:
         if not match.keys() <= values.keys():
             continue
@@ -173,13 +180,21 @@ def resolve(block, teams, results, cards, disqualifications, bench):
     # Rule 4.2.3: restart head-to-head comparisons after a partial split.
     for tid in block:
         teams[tid]["details"].clear()
-    if all(sum(row[:2]) for row in scores.values()):
-        for index, title in enumerate(RATIOS):
-            keys = {}
-            for tid in block:
-                won, lost = scores[tid][index * 2:index * 2 + 2]
-                teams[tid]["details"][title] = tie_break.ratio_text(won, lost)
-                keys[tid] = tie_break.ratio(won, lost)
+    if any(sum(row[:2]) for row in scores.values()):
+        for title in HEAD_TO_HEAD:
+            if title == MATCH_POINTS:
+                keys = {tid: scores[tid][6] for tid in block}
+                for tid in block:
+                    teams[tid]["details"][title] = keys[tid]
+            else:
+                if not all(sum(row[:2]) for row in scores.values()):
+                    break
+                index = RATIOS.index(title) * 2
+                keys = {}
+                for tid in block:
+                    won, lost = scores[tid][index:index + 2]
+                    teams[tid]["details"][title] = tie_break.ratio_text(won, lost)
+                    keys[tid] = tie_break.ratio(won, lost)
             if len(set(keys.values())) > 1:
                 groups = []
                 for _, members in groupby(sorted(block, key=keys.get, reverse=True), keys.get):
@@ -191,7 +206,7 @@ def resolve(block, teams, results, cards, disqualifications, bench):
                 return groups
 
     groups = [block]
-    for title in CRITERIA[len(RATIOS):]:
+    for title in CRITERIA[len(HEAD_TO_HEAD):]:
         next_groups = []
         for group in groups:
             if len(group) == 1:
@@ -263,7 +278,7 @@ def rank(teams, tours, typed, load):
                         + ". В «Прочие красные» оставьте только карточки, которых нет в базе.")
     if legacy or any(t["yellow"] is not None for t in teams.values()):
         messages.insert(0, "DQ и красные скамейки из базы уже учтены по 3 очка. "
-                        "Откройте скрытые столбцы M–R. В «Прочие жёлтые» и «Прочие красные» внесите только карточки, "
+                        "Откройте скрытые столбцы N–S. В «Прочие жёлтые» и «Прочие красные» внесите только карточки, "
                         "которых нет в базе. После правки повторите завершение тура.")
     return messages
 
@@ -327,7 +342,7 @@ def write_table(path, teams, tours, year):
 
     ws.column_dimensions["A"].width = 32
     for column in range(2, len(COLUMNS) + 1):
-        ws.column_dimensions[get_column_letter(column)].width = 9 if column <= PLACE_COLUMN else 23
+        ws.column_dimensions[get_column_letter(column)].width = 9 if column <= PLACE_COLUMN + 1 else 23
         ws.column_dimensions[get_column_letter(column)].hidden = column > VISIBLE_COLUMNS
     ws.row_dimensions[1].height = 16.15
     ws.row_dimensions[2].height = 15

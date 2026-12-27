@@ -7,8 +7,9 @@ from openpyxl import load_workbook
 import season_total as season
 
 
-def result(a, b, scores=(3, 0, 9, 0, 99, 0)):
-    return {a: scores, b: tuple(scores[i ^ 1] for i in range(6))}
+def result(a, b, scores=(3, 0, 9, 0, 99, 0), status="finished"):
+    stats = {a: scores, b: tuple(scores[i ^ 1] for i in range(6))}
+    return season.with_match_points(stats, status)
 
 
 def clubs(*places):
@@ -24,12 +25,12 @@ class SeasonTest(unittest.TestCase):
         season.write_table(output, teams, [1, 2], 2027)
         ws = load_workbook(output).active
         self.assertEqual(ws["A2"].value, f"{season.SUBTITLE} 2027")
-        self.assertIn("A1:L1", ws.merged_cells)
-        self.assertEqual([cell.value for cell in ws[4][7:12]],
-                         ["Св", "Сп", "Со", "Лучшее место", "Карточки"])
-        self.assertTrue(all(ws.column_dimensions[c].hidden for c in "MNOPQR"))
-        self.assertFalse(ws.column_dimensions["L"].hidden)
-        self.assertIn("$A$1:$L$6", ws.print_area)
+        self.assertIn("A1:M1", ws.merged_cells)
+        self.assertEqual([cell.value for cell in ws[4][7:13]],
+                         ["См", "Св", "Сп", "Со", "Лучшее место", "Карточки"])
+        self.assertTrue(all(ws.column_dimensions[c].hidden for c in "NOPQRS"))
+        self.assertFalse(ws.column_dimensions["M"].hidden)
+        self.assertIn("$A$1:$M$6", ws.print_area)
         self.assertEqual(ws["A5"].font.name, "Calibri")
         self.assertEqual(ws["H5"].font.name, "Cambria")
         self.assertTrue(ws["G5"].font.bold)
@@ -46,7 +47,7 @@ class SeasonTest(unittest.TestCase):
                 games.extend([result(3, 1)] * 3)
                 self.assertFalse(season.rank(teams, [1, 2], {}, lambda: (games, {1: 10}, {}, {})))
                 self.assertEqual(teams[1]["place"], 1)
-                self.assertEqual(list(teams[2]["details"]), season.CRITERIA[:level + 1])
+                self.assertEqual(list(teams[2]["details"]), season.CRITERIA[:level + 2])
 
     def test_four_tours_and_partial_tie(self):
         standings = [(tour, tid, tid if tour % 2 else 13 - tid, str(tid))
@@ -62,8 +63,8 @@ class SeasonTest(unittest.TestCase):
         load.assert_called_once_with(cur, 2026, [1, 2, 3, 4])
         self.assertEqual(tours, [1, 2, 3, 4])
         self.assertEqual([t["place"] for t in teams.values()], list(range(1, 13)))
-        self.assertEqual(list(teams[1]["details"]), ["Встречи"])
-        self.assertEqual(list(teams[3]["details"]), ["Встречи"])
+        self.assertEqual(list(teams[1]["details"]), ["Очки за матчи", "Встречи"])
+        self.assertEqual(list(teams[3]["details"]), ["Очки за матчи"])
         self.assertEqual(load_workbook(out).active["G5"].value, 1)
 
     def test_example_36_to_34(self):
@@ -73,22 +74,36 @@ class SeasonTest(unittest.TestCase):
         matches += [result(3, 1)] * 4
         season.rank(teams, [1, 2, 3, 4], {}, lambda: (matches, {1: 50}, {}, {}))
         self.assertEqual(teams[1]["place"], 1)
-        self.assertEqual(teams[1]["details"], {"Встречи": "10:10 = 1,000", "Партии": "36:34 = 1,059"})
+        self.assertEqual(teams[1]["details"], {"Очки за матчи": 6, "Встречи": "10:10 = 1,000", "Партии": "36:34 = 1,059"})
         self.assertEqual(teams[2]["details"]["Партии"], "34:36 = 0,944")
 
-    def test_more_team_wins_do_not_override_games(self):
+    def test_match_points_override_games(self):
         teams = clubs([1, 2, 3], [3, 1, 2])
         matches = [result(1, 2, (3, 2, 9, 6, 99, 66))] * 2 + [result(2, 1)]
         season.rank(teams, [1, 2, 3], {}, lambda: (matches, {}, {}, {}))
-        self.assertEqual(teams[2]["place"], 1)
-        self.assertEqual(teams[2]["details"], {"Встречи": "7:6 = 1,167"})
+        self.assertEqual(teams[1]["place"], 1)
+        self.assertEqual(teams[2]["details"], {"Очки за матчи": 4})
+
+    def test_match_points_with_unequal_match_counts(self):
+        teams = clubs([1, 2, 3], [2, 3, 1], [3, 1, 2])
+        matches = [result(1, 2), result(1, 2), result(3, 2), result(3, 4)]
+        season.rank(teams, [1, 2, 3], {}, lambda: (matches, {}, {}, {}))
+        self.assertEqual([t["place"] for t in teams.values()], [1, 2, 3])
+        self.assertEqual([t["details"][season.MATCH_POINTS] for t in teams.values()], [4, 3, 2])
+
+    def test_team_walkover_loss_is_zero(self):
+        teams = clubs([1, 2], [2, 1])
+        matches = [result(1, 2, status="wo"), result(2, 1)]
+        season.rank(teams, [1, 2], {}, lambda: (matches, {}, {}, {}))
+        self.assertEqual(teams[1]["details"], {"Очки за матчи": 3})
+        self.assertEqual(teams[2]["details"], {"Очки за матчи": 2})
 
     def test_partial_split_restarts_with_remaining_opponents(self):
         teams = clubs([1, 2, 3], [2, 3, 1], [3, 1, 2])
         matches = [result(1, 2), result(2, 3)] + [result(3, 1)] * 3 + [result(3, 2)] * 2
         season.rank(teams, [1, 2, 3], {}, lambda: (matches, {}, {}, {}))
         self.assertEqual([t["place"] for t in teams.values()], [2, 3, 1])
-        self.assertEqual(teams[1]["details"], {"Встречи": "3:0 = ∞"})
+        self.assertEqual(teams[1]["details"], {"Очки за матчи": 2})
 
     def test_best_place_before_cards(self):
         teams = clubs([1, 4, 4, 1], [2, 3, 3, 2])
@@ -151,9 +166,8 @@ class SeasonTest(unittest.TestCase):
         ws.cell(6, len(season.COLUMNS)).value = 2
         for old in (False, True):
             if old:
-                ws.insert_cols(8)
-                ws["H4"] = "Матчи"
-                ws["P5"] = 1
+                ws.delete_cols(8)
+                ws["O5"] = 1
             stream = BytesIO()
             wb.save(stream)
             with patch.object(season.os.path, "exists", return_value=True):
@@ -180,8 +194,9 @@ class SeasonTest(unittest.TestCase):
         cur.fetchall.side_effect = [
             [(1, 2, 1, "finished", None, []), (2, 2, 1, "wo", 2, [])], games, [(2, 3)]]
         matches, cards, dq, bench = season.load_stats(cur, 2026, [1, 3])
-        self.assertEqual(matches[0][1], (3, 2, 9, 6, 99, 66))
-        self.assertEqual(matches[1][2], (3, 0, 9, 0, 99, 0))
+        self.assertEqual(matches[0][1], (3, 2, 9, 6, 99, 66, 2))
+        self.assertEqual(matches[1][2], (3, 0, 9, 0, 99, 0, 2))
+        self.assertEqual(matches[1][1][-1], 0)
         self.assertEqual(cards, {2: 3})
         self.assertFalse(dq)
         self.assertEqual(cur.execute.call_args_list[0].args[1], (2026, [1, 3]))
